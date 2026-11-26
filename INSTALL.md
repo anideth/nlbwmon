@@ -92,3 +92,30 @@ The Prometheus Lua collector is **not included** in this APK. For its separate i
 OpenSearch connection export **does not disable** normal nlbwmon accounting. The independent Lua collector by giuliomagnifico reads `nlbw -c csv` and exposes `nlbwmon_rx_bytes`, `nlbwmon_tx_bytes`, and `nlbwmon_connections` through `prometheus-node-exporter-lua`. It is **third-party software**, not bundled in this APK.
 
 See [collector installation, backup and Grafana import guide](docs/PROMETHEUS_AND_BACKUP.md). The [adapted Grafana dashboard JSON](grafana/openwrt-nlbwmon-dashboard.json) supports a `WAN interface` selector (default `pppoe-wan`). Replace `PROMETHEUS_DATASOURCE_UID` with your own Prometheus/VictoriaMetrics datasource UID before import.
+
+
+## Fresh installation and accounting configuration (RC1, 26 November 2026)
+
+Fresh deployment on physical MediaTek Filogic with OpenWrt 25.12.6 succeeded; read-only checks also succeeded on x86/64 with RC1 already installed. Upgrade and rollback using the latest script revision still need regression testing.
+
+The script supports absent packages, backs up existing files (or records no-router-data.txt), verifies the transferred APK SHA256 and simulates the APK transaction before stopping the service. Required dependencies are resolved by APK. Fresh deployment offers optional LuCI; the automatic LuCI path remains untested. Manual LuCI installation succeeded: run `apk add --simulate luci-app-nlbwmon`, then `apk add luci-app-nlbwmon` only if the fork is not replaced.
+
+The following example was tested on a router with persistent storage and about 1 GiB RAM. These are not universal defaults. Verify storage capacity; back up the previous database before changing directories if history matters. No automatic migration is performed. Keep flow export disabled until the receiver is ready.
+
+```sh
+uci set nlbwmon.@flow_export[0].router_name="$(cat /proc/sys/kernel/hostname)" && uci commit nlbwmon
+mkdir -p /etc/nlbwmon && uci set nlbwmon.@nlbwmon[0].database_directory='/etc/nlbwmon' && uci set nlbwmon.@nlbwmon[0].commit_interval='1h' && uci set nlbwmon.@nlbwmon[0].database_generations='12' && uci commit nlbwmon
+sysctl net.core.rmem_max net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max; free
+```
+
+Create `/etc/sysctl.d/90-nlbwmon.conf` with `net.core.rmem_max = 4194304` using vim. Do not lower an existing higher limit.
+
+```sh
+sysctl -p /etc/sysctl.d/90-nlbwmon.conf
+uci set nlbwmon.@nlbwmon[0].netlink_buffer_size='2097152' && uci commit nlbwmon
+/etc/init.d/nlbwmon restart && /etc/init.d/nlbwmon status
+nlbw -c csv | wc -l
+nlbw -c commit && du -sh /etc/nlbwmon
+```
+
+The socket limit is not a preallocated memory reservation; buffer adequacy under load remains untested. With database_interval=1 and database_limit=10000, retain up to 12 monthly generations, not a fixed byte limit. Monitor storage size and wear. Verify sysupgrade retention and independently back up configuration and accounting data. Install the external Lua collector separately as described in the Prometheus guide. Do not publish raw metrics containing sensitive network labels.
