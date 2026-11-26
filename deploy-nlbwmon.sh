@@ -131,6 +131,12 @@ else
   remote "set -eu; candidate='$STOCK_DIR/nlbwmon-$STOCK_VERSION.apk'; test -f \"\$candidate\"; meta=\$(apk adbdump \"\$candidate\"); printf '%s\\n' \"\$meta\" | grep -Fx '  name: nlbwmon' >/dev/null; printf '%s\\n' \"\$meta\" | grep -Fx '  version: $STOCK_VERSION' >/dev/null; printf '%s\\n' \"\$meta\" | grep -Fx '  arch: $RELEASE_ARCH' >/dev/null; cp \"\$candidate\" '$REMOTE_APK'; test -s '$REMOTE_APK'" || fail 'Official package identity check failed. Service unchanged.'
 fi
 
+printf '\nChecking package dependencies (simulation)...\n'
+if ! remote "apk add --simulate --allow-untrusted --force-reinstall '$REMOTE_APK'"; then
+  remote "rm -f '$REMOTE_APK'; rm -rf '/tmp/nlbwmon-stock-$'" || true
+  fail 'Package simulation failed. Service unchanged; no install performed.'
+fi
+
 if ! remote "set -eu; if [ '$INSTALL_STATE' = installed ]; then /etc/init.d/nlbwmon stop; fi; if ! apk add --allow-untrusted --force-reinstall '$REMOTE_APK'; then if [ '$INSTALL_STATE' = installed ]; then /etc/init.d/nlbwmon start || true; fi; exit 1; fi; if [ '$INSTALL_STATE' = absent ]; then /etc/init.d/nlbwmon enable; fi; /etc/init.d/nlbwmon start; /etc/init.d/nlbwmon status; nlbw -c csv >/dev/null"; then
   printf '%s FAILED. Inspect device; no automatic rollback. Backup: %s\n' "$MODE" "$BACKUP_DIR" >&2
   exit 1
