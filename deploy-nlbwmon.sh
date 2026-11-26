@@ -88,6 +88,25 @@ remote 'printf "Hostname: "; cat /proc/sys/kernel/hostname; if apk info -e nlbwm
 if [[ $MODE == deploy ]]; then LOCAL_SHA=$(sha256sum "$APK" | awk '{print $1}'); printf 'Local APK SHA256: %s\n' "$LOCAL_SHA"; fi
 if [[ $MODE == check ]]; then printf '\nCHECK OK. No changes made.\n'; exit 0; fi
 
+INSTALL_LUCI=0
+if [[ $MODE == deploy && $INSTALL_STATE == absent ]]; then
+  if remote 'apk info -e luci-app-nlbwmon >/dev/null'; then
+    printf 'LuCI application already installed.\n'
+  else
+    while :; do
+      printf '\nOptional components:\n  1) nlbwmon only\n  2) nlbwmon + LuCI\n  0) Cancel\n'
+      read -r -p 'Selection: ' answer
+      case "$answer" in
+        1) break ;;
+        2) INSTALL_LUCI=1; break ;;
+        0) exit 0 ;;
+        *) printf 'Invalid choice\n' ;;
+      esac
+    done
+  fi
+  printf 'Install LuCI application: %s\n' "$INSTALL_LUCI"
+fi
+
 # Explicit official package selection, not a generic 'apk upgrade'. Pre-fetch before stopping the service.
 if [[ $MODE == rollback ]]; then
   printf '\nChecking official repository package availability (read-only)...\n'
@@ -156,4 +175,24 @@ elif ! cmp -s "$BACKUP_DIR/config-before.sha256" "$BACKUP_DIR/config-after.sha25
   exit 1
 fi
 remote "rm -f '$REMOTE_APK'; rm -rf '/tmp/nlbwmon-stock-$$'" || printf 'WARNING: temporary package may remain on device\n' >&2
+if [[ $INSTALL_LUCI == 1 ]]; then
+  printf '\nChecking optional LuCI transaction (simulation)...\n'
+  LUCI_CHECK='set -eu
+before=$(sha256sum /usr/sbin/nlbwmon)
+plan=$(LC_ALL=C apk add --simulate luci-app-nlbwmon 2>&1) || { printf "%s\n" "$plan"; exit 1; }
+printf "%s\n" "$plan"
+# Only additive transactions are permitted; never replace the custom package.
+printf "%s\n" "$plan" | awk '\''/^\\([0-9]+\\/[0-9]+\\)/ { if ($2 != "Installing" || $3 == "nlbwmon") bad=1; else if ($3 == "luci-app-nlbwmon") luci=1 } END { exit (bad || !luci) }'\'' || { echo "Unsafe or unexpected LuCI transaction" >&2; exit 1; }
+apk add luci-app-nlbwmon
+apk info -e luci-app-nlbwmon >/dev/null
+[ "$before" = "$(sha256sum /usr/sbin/nlbwmon)" ]
+/etc/init.d/nlbwmon status
+nlbw -c csv >/dev/null
+'
+  if ! remote 'sh -s' <<< "$LUCI_CHECK"; then
+    printf 'nlbwmon deployment succeeded before optional LuCI step; LuCI step failed. Inspect installed packages and service. Backup: %s\n' "$BACKUP_DIR" >&2
+    exit 1
+  fi
+  printf 'LuCI installed; nlbwmon binary unchanged.\n'
+fi
 printf '\n%s OK. Backup: %s\n' "${MODE^^}" "$BACKUP_DIR"
