@@ -69,13 +69,22 @@ if [[ $MODE == deploy ]]; then [[ -f "$APK" ]] || fail "Custom APK missing: $APK
 printf '\nChecking device identity and prerequisites...\n'
 remote_check='set -eu
 . /etc/openwrt_release
-[ "$DISTRIB_RELEASE" = "$1" ] && [ "$DISTRIB_TARGET" = "$2" ] && [ "$DISTRIB_ARCH" = "$3" ]
-[ -x /usr/sbin/nlbw ] && [ -x /etc/init.d/nlbwmon ] && [ -f /etc/config/nlbwmon ]
-command -v apk >/dev/null && command -v sha256sum >/dev/null && command -v tar >/dev/null
-apk info -e nlbwmon >/dev/null
+[ "$DISTRIB_RELEASE" = "$1" ] || { echo "OpenWrt release mismatch" >&2; exit 1; }
+[ "$DISTRIB_TARGET" = "$2" ] || { echo "OpenWrt target mismatch" >&2; exit 1; }
+[ "$DISTRIB_ARCH" = "$3" ] || { echo "OpenWrt architecture mismatch" >&2; exit 1; }
+for c in apk sha256sum tar; do command -v "$c" >/dev/null || { echo "Missing remote command: $c" >&2; exit 1; }; done
+if apk info -e nlbwmon >/dev/null; then
+  [ -x /usr/sbin/nlbw ] && [ -x /etc/init.d/nlbwmon ] && [ -f /etc/config/nlbwmon ] || { echo "Installed nlbwmon is incomplete" >&2; exit 1; }
+  echo installed
+else
+  echo absent
+fi
 '
-remote "sh -s -- '$VERSION' '$RELEASE_TARGET' '$RELEASE_ARCH'" <<< "$remote_check" || fail 'Remote identity mismatch or missing prerequisites. No changes made.'
-remote 'printf "Hostname: "; cat /proc/sys/kernel/hostname; printf "Installed: "; apk list --installed nlbwmon; printf "Binary SHA256: "; sha256sum /usr/sbin/nlbwmon; flow=$(uci -q get nlbwmon.flow_export.enabled 2>/dev/null || true); printf "Flow export enabled: %s\n" "${flow:-not configured}"'
+INSTALL_STATE=$(remote "sh -s -- '$VERSION' '$RELEASE_TARGET' '$RELEASE_ARCH'" <<< "$remote_check") || fail 'Remote identity mismatch or missing prerequisites. No changes made.'
+case "$INSTALL_STATE" in installed|absent) ;; *) fail 'Unexpected remote package state';; esac
+printf 'Package state: %s\n' "$INSTALL_STATE"
+if [[ $INSTALL_STATE == absent && $MODE == rollback ]]; then fail 'No installed nlbwmon to roll back'; fi
+remote 'printf "Hostname: "; cat /proc/sys/kernel/hostname; if apk info -e nlbwmon >/dev/null; then apk list --installed nlbwmon; printf "Binary SHA256: "; sha256sum /usr/sbin/nlbwmon; fi; flow=$(uci -q get nlbwmon.flow_export.enabled 2>/dev/null || true); printf "Flow export enabled: %s\n" "${flow:-not configured}"'
 if [[ $MODE == deploy ]]; then LOCAL_SHA=$(sha256sum "$APK" | awk '{print $1}'); printf 'Local APK SHA256: %s\n' "$LOCAL_SHA"; fi
 if [[ $MODE == check ]]; then printf '\nCHECK OK. No changes made.\n'; exit 0; fi
 
@@ -103,10 +112,11 @@ BACKUP_DIR="$BACKUP_ROOT/$SAFE_HOST-$TARGET-$STAMP"
 (umask 077; mkdir -p "$BACKUP_DIR")
 printf '%s\n' "$HOST" > "$BACKUP_DIR/host.txt"
 if [[ $MODE == deploy ]]; then cp -- "$APK" "$BACKUP_DIR/custom.apk"; sha256sum "$BACKUP_DIR/custom.apk" > "$BACKUP_DIR/SHA256SUMS"; fi
-remote 'set -eu; paths=""; for p in /etc/config/nlbwmon /etc/nlbwmon /var/lib/nlbwmon /usr/share/nlbwmon; do if [ -e "$p" ]; then paths="$paths ${p#/}"; fi; done; [ -n "$paths" ]; tar -czf - -C / $paths' > "$BACKUP_DIR/router-data.tar.gz" || fail "Backup failed. No install performed. Directory: $BACKUP_DIR"
+remote 'set -eu; paths=""; for p in /etc/config/nlbwmon /etc/nlbwmon /var/lib/nlbwmon /usr/share/nlbwmon; do if [ -e "$p" ]; then paths="$paths ${p#/}"; fi; done; if [ -n "$paths" ]; then tar -czf - -C / $paths; else tar -czf - -T /dev/null; fi' > "$BACKUP_DIR/router-data.tar.gz" || fail "Backup failed. No install performed. Directory: $BACKUP_DIR"
 tar -tzf "$BACKUP_DIR/router-data.tar.gz" >/dev/null || fail 'Backup archive corrupt. No install performed.'
-remote 'sha256sum /etc/config/nlbwmon' > "$BACKUP_DIR/config-before.sha256" || fail 'Cannot fingerprint configuration'
-remote 'apk list --installed nlbwmon' > "$BACKUP_DIR/installed-before.txt"
+remote 'if [ -f /etc/config/nlbwmon ]; then sha256sum /etc/config/nlbwmon; else echo absent; fi' > "$BACKUP_DIR/config-before.sha256" || fail 'Cannot fingerprint configuration'
+printf '%s\n' "$INSTALL_STATE" > "$BACKUP_DIR/package-state-before.txt"
+remote 'if apk info -e nlbwmon >/dev/null; then apk list --installed nlbwmon; fi' > "$BACKUP_DIR/installed-before.txt"
 printf 'Backup saved locally: %s\n' "$BACKUP_DIR"
 
 REMOTE_APK="/tmp/nlbwmon-deploy-$$.apk"
@@ -121,14 +131,16 @@ else
   remote "set -eu; candidate='$STOCK_DIR/nlbwmon-$STOCK_VERSION.apk'; test -f \"\$candidate\"; meta=\$(apk adbdump \"\$candidate\"); printf '%s\\n' \"\$meta\" | grep -Fx '  name: nlbwmon' >/dev/null; printf '%s\\n' \"\$meta\" | grep -Fx '  version: $STOCK_VERSION' >/dev/null; printf '%s\\n' \"\$meta\" | grep -Fx '  arch: $RELEASE_ARCH' >/dev/null; cp \"\$candidate\" '$REMOTE_APK'; test -s '$REMOTE_APK'" || fail 'Official package identity check failed. Service unchanged.'
 fi
 
-if ! remote "set -eu; /etc/init.d/nlbwmon stop; if ! apk add --allow-untrusted --force-reinstall '$REMOTE_APK'; then /etc/init.d/nlbwmon start || true; exit 1; fi; /etc/init.d/nlbwmon start; /etc/init.d/nlbwmon status; nlbw -c csv >/dev/null"; then
+if ! remote "set -eu; if [ '$INSTALL_STATE' = installed ]; then /etc/init.d/nlbwmon stop; fi; if ! apk add --allow-untrusted --force-reinstall '$REMOTE_APK'; then if [ '$INSTALL_STATE' = installed ]; then /etc/init.d/nlbwmon start || true; fi; exit 1; fi; if [ '$INSTALL_STATE' = absent ]; then /etc/init.d/nlbwmon enable; fi; /etc/init.d/nlbwmon start; /etc/init.d/nlbwmon status; nlbw -c csv >/dev/null"; then
   printf '%s FAILED. Inspect device; no automatic rollback. Backup: %s\n' "$MODE" "$BACKUP_DIR" >&2
   exit 1
 fi
 remote 'sha256sum /etc/config/nlbwmon' > "$BACKUP_DIR/config-after.sha256" || fail 'Unable to verify configuration after install'
-if ! cmp -s "$BACKUP_DIR/config-before.sha256" "$BACKUP_DIR/config-after.sha256"; then
+if grep -qx absent "$BACKUP_DIR/config-before.sha256"; then
+  printf 'New configuration created. Review before enabling flow export.\n'
+elif ! cmp -s "$BACKUP_DIR/config-before.sha256" "$BACKUP_DIR/config-after.sha256"; then
   printf 'WARNING: Configuration changed! Backup: %s\n' "$BACKUP_DIR" >&2
   exit 1
 fi
 remote "rm -f '$REMOTE_APK'; rm -rf '/tmp/nlbwmon-stock-$$'" || printf 'WARNING: temporary package may remain on device\n' >&2
-printf '\n%s OK. Configuration unchanged. Backup: %s\n' "${MODE^^}" "$BACKUP_DIR"
+printf '\n%s OK. Backup: %s\n' "${MODE^^}" "$BACKUP_DIR"
