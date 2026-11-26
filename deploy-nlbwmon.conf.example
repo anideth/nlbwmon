@@ -2,5 +2,8 @@
 # Do not commit deploy-nlbwmon.local.conf.
 LAB_HOST='root@lab-router.example.invalid'
 FILOGIC_HOST='root@filogic-router.example.invalid'
+# Additional hosts appear automatically in the platform menu:
+# FILOGIC_HOST_SECOND='root@second-router.example.invalid'
+# LAB_HOST_SECOND='root@second-lab.example.invalid'
 # Optionally override these defaults:
 # BACKUP_ROOT="$HOME/nlbwmon-deploy-backups"
