@@ -10,6 +10,44 @@
 
 Форк заменяет **официальный пакет nlbwmon** экспериментальной сборкой. Обычный учёт трафика устройств сохраняется; добавляется необязательный экспорт JSONL-событий NEW/DESTROY. Сборщик Prometheus — отдельный компонент; приёмник событий реализован в Python-проекте [nlbwmon-aggregator](https://github.com/anideth/nlbwmon-aggregator).
 
+## Быстрый маршрут: чистый OpenWrt → Grafana и OpenSearch
+
+Выполняйте по порядку; подробности и ограничения приведены ниже.
+
+1. Проверьте OpenWrt 25.12.6 и архитектуру, подготовьте резервную копию и способ восстановления. На ПК соберите APK командой `bash build-nlbwmon.sh --target filogic` (или `--target x86-64` для x86/64).
+2. Настройте локальный deploy-конфиг по шаблону и запустите `bash deploy-nlbwmon.sh`. Выберите Check only, затем Deploy experimental package. LuCI необязателен; ручная установка описана ниже.
+3. Настройте постоянную базу и буфер Netlink по разделу «Чистая установка и настройка учёта» ниже. Проверьте службу и `nlbw -c commit`. Экспорт пока выключен.
+4. Установите независимый Prometheus-коллектор:
+
+```sh
+apk update && apk add prometheus-node-exporter-lua
+mkdir -p /usr/lib/lua/prometheus-collectors && wget -O /usr/lib/lua/prometheus-collectors/nlbwmon.lua https://raw.githubusercontent.com/giuliomagnifico/openwrt-nlbwmon-prometheus-collector/main/nlbwmon.lua && /etc/init.d/prometheus-node-exporter-lua restart
+grep -qxF '/usr/lib/lua/prometheus-collectors/nlbwmon.lua' /etc/sysupgrade.conf || echo '/usr/lib/lua/prometheus-collectors/nlbwmon.lua' >> /etc/sysupgrade.conf
+```
+
+Код загружается из изменяемой ветки стороннего проекта; для воспроизводимости проверьте и зафиксируйте ревизию. Настройте интерфейс прослушивания экспортера для доверенной сети мониторинга (UCI `prometheus-node-exporter-lua.main.listen_interface`), перезапустите службу и проверьте scrape с сервера мониторинга. Не открывайте метрики в Интернет. Проверка без вывода сетевых меток:
+
+```sh
+wget -qO- 'http://ROUTER_ADDRESS:9100/metrics?collect[]=nlbwmon' | grep '^# TYPE nlbwmon_'
+```
+
+Замените ROUTER_ADDRESS на фактический адрес. Настройте scrape Prometheus/VictoriaMetrics и Grafana по [инструкции](docs/ru/PROMETHEUS_GRAFANA.md).
+
+5. Подготовьте [приёмник lifecycle-событий](https://github.com/anideth/nlbwmon-aggregator/blob/main/INSTALL.ru.md) и OpenSearch. Проверьте фактический адрес и порт (обычно TCP 5517). Для доверенной сети и осознанного экспорта без фильтра по conntrack mark используйте пример ниже; замените COLLECTOR_ADDRESS и при необходимости порт. Нулевая маска увеличивает потенциальный объём событий; при необходимости сохраняйте политику маркировки из раздела 4.
+
+```sh
+uci set nlbwmon.@flow_export[0].router_name="$(cat /proc/sys/kernel/hostname)" && uci set nlbwmon.@flow_export[0].tcp_host='COLLECTOR_ADDRESS' && uci set nlbwmon.@flow_export[0].tcp_port='5517' && uci set nlbwmon.@flow_export[0].mark='0x00000000' && uci set nlbwmon.@flow_export[0].mark_mask='0x00000000' && uci set nlbwmon.@flow_export[0].enabled='1' && uci commit nlbwmon
+/etc/init.d/nlbwmon restart && /etc/init.d/nlbwmon status
+netstat -nt | grep ':5517' | grep -c ESTABLISHED
+```
+
+TCP без шифрования и аутентификации; ограничьте доступ firewall. ESTABLISHED не доказывает доставку документов. Создайте контролируемое короткое соединение через роутер, проверьте документы по идентификатору роутера в OpenSearch и переход active → ended после DESTROY (с учётом таймаутов conntrack). Проверьте ошибки Netlink и очередь приёмника; не публикуйте сырые события.
+
+6. Проверьте сохранение конфигурации, sysctl, базы и Lua-файла в резервной копии. Сохраните APK и резервные копии вне роутера.
+
+**26 ноября 2026:** на физическом Filogic пользователь подтвердил чистую установку RC1, ручную установку LuCI, сохранение базы, поступление метрик и событий в OpenSearch при нулевой маске. Проверка lifecycle-переходов, длительной нагрузки, автоматической установки LuCI и отката последней редакцией скрипта ещё не завершена.
+
+
 ## 1. Проверка совместимости и подготовка
 
 Текущая схема сборки рассчитана на **OpenWrt 25.12.6** для **x86/64** (лаборатория) и **mediatek/filogic** (ARM64). APK для одной архитектуры или версии нельзя устанавливать на другую. RC1 распространяется только в исходниках; готовых APK для роутеров нет.
