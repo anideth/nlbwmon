@@ -112,8 +112,15 @@ BACKUP_DIR="$BACKUP_ROOT/$SAFE_HOST-$TARGET-$STAMP"
 (umask 077; mkdir -p "$BACKUP_DIR")
 printf '%s\n' "$HOST" > "$BACKUP_DIR/host.txt"
 if [[ $MODE == deploy ]]; then cp -- "$APK" "$BACKUP_DIR/custom.apk"; sha256sum "$BACKUP_DIR/custom.apk" > "$BACKUP_DIR/SHA256SUMS"; fi
-remote 'set -eu; paths=""; for p in /etc/config/nlbwmon /etc/nlbwmon /var/lib/nlbwmon /usr/share/nlbwmon; do if [ -e "$p" ]; then paths="$paths ${p#/}"; fi; done; if [ -n "$paths" ]; then tar -czf - -C / $paths; else tar -czf - -T /dev/null; fi' > "$BACKUP_DIR/router-data.tar.gz" || fail "Backup failed. No install performed. Directory: $BACKUP_DIR"
-tar -tzf "$BACKUP_DIR/router-data.tar.gz" >/dev/null || fail 'Backup archive corrupt. No install performed.'
+BACKUP_PATHS=$(remote 'set -eu; for p in /etc/config/nlbwmon /etc/nlbwmon /var/lib/nlbwmon /usr/share/nlbwmon; do if [ -e "$p" ]; then printf "%s " "${p#/}"; fi; done') || fail 'Cannot inspect backup paths'
+if [[ -n $BACKUP_PATHS ]]; then
+  remote "tar -czf - -C / $BACKUP_PATHS" > "$BACKUP_DIR/router-data.tar.gz" || fail "Backup failed. No install performed. Directory: $BACKUP_DIR"
+  tar -tzf "$BACKUP_DIR/router-data.tar.gz" >/dev/null || fail 'Backup archive corrupt. No install performed.'
+elif [[ $INSTALL_STATE == absent ]]; then
+  printf 'No existing nlbwmon files to back up.\n' | tee "$BACKUP_DIR/no-router-data.txt"
+else
+  fail 'Installed package has no backup paths. No install performed.'
+fi
 remote 'if [ -f /etc/config/nlbwmon ]; then sha256sum /etc/config/nlbwmon; else echo absent; fi' > "$BACKUP_DIR/config-before.sha256" || fail 'Cannot fingerprint configuration'
 printf '%s\n' "$INSTALL_STATE" > "$BACKUP_DIR/package-state-before.txt"
 remote 'if apk info -e nlbwmon >/dev/null; then apk list --installed nlbwmon; fi' > "$BACKUP_DIR/installed-before.txt"
