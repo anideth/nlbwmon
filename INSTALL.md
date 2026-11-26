@@ -10,6 +10,44 @@
 
 This fork replaces the **official nlbwmon package** with an experimental build. It retains standard per-device accounting and adds optional JSONL NEW/DESTROY flow export. The Prometheus collector is separate; the flow receiver is the Python [nlbwmon-aggregator](https://github.com/anideth/nlbwmon-aggregator) project.
 
+## Quick path: clean OpenWrt → Grafana and OpenSearch
+
+Follow these steps in order; detailed instructions and limitations follow.
+
+1. Verify OpenWrt 25.12.6 and architecture, prepare backups and recovery. On the build PC run `bash build-nlbwmon.sh --target filogic` (or `--target x86-64` for x86/64).
+2. Configure the local deploy configuration from the example and run `bash deploy-nlbwmon.sh`. Select Check only, then Deploy experimental package. LuCI is optional; manual installation is described below.
+3. Configure persistent accounting and Netlink buffers using the fresh installation section below. Verify service status and `nlbw -c commit`. Leave flow export disabled.
+4. Install the independent Prometheus collector:
+
+```sh
+apk update && apk add prometheus-node-exporter-lua
+mkdir -p /usr/lib/lua/prometheus-collectors && wget -O /usr/lib/lua/prometheus-collectors/nlbwmon.lua https://raw.githubusercontent.com/giuliomagnifico/openwrt-nlbwmon-prometheus-collector/main/nlbwmon.lua && /etc/init.d/prometheus-node-exporter-lua restart
+grep -qxF '/usr/lib/lua/prometheus-collectors/nlbwmon.lua' /etc/sysupgrade.conf || echo '/usr/lib/lua/prometheus-collectors/nlbwmon.lua' >> /etc/sysupgrade.conf
+```
+
+This downloads third-party code from a mutable branch; review and pin a revision for reproducibility. Configure the exporter listen interface for your trusted monitoring network (UCI `prometheus-node-exporter-lua.main.listen_interface`), restart and verify scraping from the monitoring server. Do not expose metrics to the Internet. Check metric types without printing client labels:
+
+```sh
+wget -qO- 'http://ROUTER_ADDRESS:9100/metrics?collect[]=nlbwmon' | grep '^# TYPE nlbwmon_'
+```
+
+Replace ROUTER_ADDRESS with the actual address. Configure Prometheus/VictoriaMetrics scraping and Grafana using the [monitoring guide](docs/PROMETHEUS_AND_BACKUP.md).
+
+5. Prepare the [lifecycle receiver](https://github.com/anideth/nlbwmon-aggregator/blob/main/INSTALL.md) and OpenSearch. Verify its actual address and port (usually TCP 5517). For a trusted network and intentional export without conntrack mark filtering, use the example below, replacing COLLECTOR_ADDRESS and the port if necessary. A zero mask can increase event volume; retain a mark policy if filtering is required.
+
+```sh
+uci set nlbwmon.@flow_export[0].router_name="$(cat /proc/sys/kernel/hostname)" && uci set nlbwmon.@flow_export[0].tcp_host='COLLECTOR_ADDRESS' && uci set nlbwmon.@flow_export[0].tcp_port='5517' && uci set nlbwmon.@flow_export[0].mark='0x00000000' && uci set nlbwmon.@flow_export[0].mark_mask='0x00000000' && uci set nlbwmon.@flow_export[0].enabled='1' && uci commit nlbwmon
+/etc/init.d/nlbwmon restart && /etc/init.d/nlbwmon status
+netstat -nt | grep ':5517' | grep -c ESTABLISHED
+```
+
+TCP is unencrypted and unauthenticated; restrict access with firewall rules. ESTABLISHED does not prove document delivery. Generate a controlled short connection through the router, verify documents by router identifier in OpenSearch and the active → ended transition after DESTROY (allow for conntrack timeouts). Inspect Netlink errors and receiver queue; do not publish raw events.
+
+6. Verify configuration, sysctl, accounting database and Lua file retention in backups. Store APKs and backups off-router.
+
+**26 November 2026:** on physical Filogic the user confirmed fresh RC1 installation, manual LuCI installation, persistent database writes, metric delivery and OpenSearch event delivery with a zero mask. Lifecycle transition verification, sustained load, automatic LuCI installation and rollback using the latest script revision remain unverified.
+
+
 ## 1. Check compatibility and prepare
 
 The current build workflow targets **OpenWrt 25.12.6** on **x86/64** (lab) and **mediatek/filogic** (ARM64). Do not install the same APK on another target or release. This beta is distributed as source only; no prebuilt APKs are provided for any router target.
