@@ -36,16 +36,29 @@ choose_target() {
   esac
 }
 choose_host() {
-  local preset answer
-  case "$TARGET" in x86-64) preset=$LAB_HOST ;; filogic) preset=$FILOGIC_HOST ;; esac
-  printf '\nSSH destination:\n  1) Configured host — %s\n  2) Enter manually\n  0) Back\n' "${preset:-not configured}"
+  local prefix var answer i
+  local -a names=() hosts=()
+  case "$TARGET" in x86-64) prefix=LAB_HOST ;; filogic) prefix=FILOGIC_HOST ;; esac
+  while IFS= read -r var; do
+    [[ "$var" == "$prefix" || "$var" == "${prefix}_"* ]] || continue
+    [[ -n "${!var}" ]] || continue
+    names+=("$var")
+    hosts+=("${!var}")
+  done < <(compgen -A variable "$prefix" | LC_ALL=C sort)
+  printf '\nSSH destination:\n'
+  for i in "${!hosts[@]}"; do
+    printf '  %d) %s — %s\n' "$((i+1))" "${names[i]}" "${hosts[i]}"
+  done
+  printf '  %d) Enter manually\n  0) Back\n' "$((${#hosts[@]}+1))"
   read -r -p 'Selection: ' answer
-  case "$answer" in
-    1) [[ -n "$preset" ]] || { printf 'Host not configured\n'; return 1; }; HOST=$preset ;;
-    2) read -r -p 'SSH destination (user@host): ' HOST ;;
-    0) return 1 ;;
-    *) return 1 ;;
-  esac
+  [[ "$answer" =~ ^[1-9][0-9]{0,5}$ ]] || return 1
+  if (( answer == ${#hosts[@]}+1 )); then
+    read -r -p 'SSH destination (user@host): ' HOST
+  elif (( answer <= ${#hosts[@]} )); then
+    HOST=${hosts[answer-1]}
+  else
+    return 1
+  fi
   valid_host || { printf 'Invalid SSH destination\n'; return 1; }
 }
 choose_mode() {
